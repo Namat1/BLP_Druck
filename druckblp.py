@@ -876,6 +876,32 @@ def prepare_dataframes(
 ) -> Tuple[pd.DataFrame, pd.DataFrame, Dict[str, int], pd.DataFrame, List[str]]:
     warnings: List[str] = []
     df_kunden = load_structured_upload(kunden_bytes, kunden_name, csv_separator, "kunden")
+
+    # Jede SAP-Kundennummer darf im Kundenstamm nur einmal vorkommen.
+    # Sonst vervielfacht der spätere Merge alle SAP-Planzeilen und der HTML-
+    # Export erzeugt zusätzlich mehrere vollständige Seiten für denselben Kunden.
+    _kunden_doppelt = df_kunden["SAP_Nr"].duplicated(keep=False)
+    if _kunden_doppelt.any():
+        _doppelte_saps = sorted(df_kunden.loc[_kunden_doppelt, "SAP_Nr"].unique())
+        _anzahl_entfernt = int(df_kunden["SAP_Nr"].duplicated(keep="first").sum())
+        warnings.append(
+            f"{_anzahl_entfernt} doppelte Kundenstammzeile(n) entfernt. "
+            f"Betroffene SAP-Nr: {', '.join(_doppelte_saps)}"
+        )
+        # Bei widersprüchlichen Stammdaten die erste Zeile beibehalten,
+        # aber die betroffenen Kunden ausdrücklich zur Prüfung melden.
+        _varianten = df_kunden.loc[_kunden_doppelt].drop_duplicates()
+        _konflikte = sorted(_varianten.loc[
+            _varianten["SAP_Nr"].duplicated(keep=False), "SAP_Nr"
+        ].unique())
+        if _konflikte:
+            warnings.append(
+                "Abweichende Stammdaten für dieselbe SAP-Nr; "
+                "jeweils erster Eintrag verwendet. Bitte prüfen: "
+                + ", ".join(_konflikte)
+            )
+        df_kunden = df_kunden.drop_duplicates(subset=["SAP_Nr"], keep="first").reset_index(drop=True)
+
     df_sap = load_sap_upload(sap_bytes, sap_name, csv_separator)
     # Nur Zeilen mit Warengruppe FLEISCH (Spalte C) übernehmen
     df_sap = df_sap[df_sap["Warengruppe"].str.upper().str.strip() == "FLEISCH"].copy()
@@ -929,6 +955,7 @@ def prepare_dataframes(
         kunden_basis[["SAP_Nr", "CSB_Nr", "Name", "Strasse", "PLZ", "Ort", "Fachberater"]],
         on="SAP_Nr",
         how="left",
+        validate="many_to_one",
     )
 
     # Liefertag vectorisiert aus SAP Spalte G (1=Mo … 6=Sa)
